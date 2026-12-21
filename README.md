@@ -32,82 +32,18 @@ flowchart LR
 
 ## Visual Demo
 
-<!--
-  Portfolio Tip: Record a 15–30s demo GIF (OBS / ScreenToGif), save it to
-  docs/assets/demo.gif, and uncomment the line below:
+End-to-end walkthrough rendered from actual pipeline output (`PyMuPDF` inspection, deterministic `Decimal` validation, `notify.py` HTML formatters, and `bot.py` manual-edit re-validation) using anonymized synthetic documents:
 
-  ![invoice_automation Pipeline Demo](docs/assets/demo.gif)
--->
+![invoice_automation End-to-End Pipeline & Telegram Review Demo](docs/assets/demo.gif)
 
-Side-by-side view of an end-to-end run—from raw PDF/receipt ingestion to structured logs and interactive Telegram review:
+*Workflow shown: (1) B2B tax invoice auto-processed into PostgreSQL → (2) Cropped 150 DPI receipt scan triggers Vision fallback & `needs_review` alert with inline buttons → (3) Reviewer taps **Edit manual** → (4) Replies `invoice_date=2026-12-16` for automatic deterministic re-validation → (5) Promoted to `processed` with PostgreSQL audit trail.*
 
-<table>
-<tr>
-<th width="30%">1. Input (Folder / Telegram)</th>
-<th width="36%">2. Pipeline Log (Structured JSON)</th>
-<th width="34%">3. Telegram Notification &amp; Review</th>
-</tr>
-<tr>
-<td valign="top">
+<details>
+<summary>View static high-resolution overview screenshot (<code>docs/assets/demo_overview.png</code>)</summary>
 
-```text
-inbox/
-├── b2b/
-│   └── IN-10039.pdf
-├── reimbursement/
-│   ├── shopee_order.pdf
-│   └── alfamart_receipt.pdf
-└── (or send PDFs / photos
-     directly to the Telegram
-     Bot with optional #b2b
-     or #reimbursement caption)
-```
+![invoice_automation Static Pipeline Overview](docs/assets/demo_overview.png)
 
-</td>
-<td valign="top">
-
-```json
-{
-  "level": "INFO",
-  "message": "Invoice pipeline finished",
-  "invoice_id": 12,
-  "file_hash": "9f84c1a2e7...",
-  "status": "processed",
-  "model_name": "gemini-2.5-flash-lite",
-  "tokens_used": 2312,
-  "latency_ms": 3480
-}
-```
-
-</td>
-<td valign="top">
-
-```text
-✅ Invoice baru tersimpan
-Kategori   : 🧾 Reimbursement / Retail
-Vendor     : Aneka Digitek
-No. Invoice: 2409031E1PGHEA
-Tanggal    : 3 Sep 2024
-Jatuh tempo: -
-Total      : IDR 420.724
-Item       : 3  |  Keyakinan: 95%
-```
-
-```text
-⚠️ Invoice perlu review
-ID         : 13
-Kategori   : 🧾 Reimbursement / Retail
-Vendor     : PT. SHANKARA SALASA BUANA
-Total      : IDR 64.500
-Alasan review:
-• Tanggal invoice kosong atau tidak terbaca
-
-[ ✅ Setujui ] [ ❌ Tolak ] [ ✏️ Edit manual ]
-```
-
-</td>
-</tr>
-</table>
+</details>
 
 ---
 
@@ -203,29 +139,51 @@ docker compose --profile app up --build -d
 
 ## Benchmark & Test Results
 
-### 100-Invoice End-to-End Evaluation (`50 B2B + 50 Reimbursement`)
+### 100-Invoice Synthetic Benchmark (`50 B2B + 50 Reimbursement`)
 
-Measured across **100 PDFs** (**50 B2B** [25 IDR + 25 USD] and **50 Reimbursement** [25 Marketplace + 15 text POS + 10 rasterized image-only POS scans]) processed concurrently by **4 async workers** on `gemini-2.5-flash-lite` (total wall time: **44.16s**):
+Measured across **100 anonymized synthetic PDFs** (**50 B2B** [25 IDR + 25 USD] and **50 Reimbursement** [25 Marketplace + 15 text POS + 10 rasterized image-only POS scans]) generated deterministically by [`tests/eval/synthetic_dataset.py`](tests/eval/synthetic_dataset.py) and processed concurrently by **4 async workers** on `gemini-2.5-flash-lite` (total wall time: **44.16s**):
 
 | Metric | Target | Overall (100 PDFs) | B2B (50 PDFs) | Reimbursement (50 PDFs) | Scanned POS Subset (10 PDFs) |
 | --- | --- | --- | --- | --- | --- |
 | **Critical Field Accuracy (4-field avg)** | ≥ 98% | **99.75%** | 100.0% | 99.50% | 97.50% |
 | **Exact-All Critical Fields** (`number`, `date`, `total`, `currency`) | ≥ 98% | **99.0%** (99/100) | 100.0% (50/50) | 98.0% (49/50) | 90.0% (9/10) |
-| **Straight-Through Rate (`processed`)** | ≥ 90% | **100.0%** | 100.0% | 100.0% | 100.0% |
+| **Straight-Through Rate (`processed`)** | ≥ 90% | **100.0%** *(1% silent date error — see below)* | 100.0% | 100.0% | 100.0% |
 | **End-to-End Latency (p50 / mean / p95)** | p95 < 120s | **1.57s / 1.74s / 2.42s** | 1.59s / 1.63s / 2.12s | 1.54s / 1.86s / 4.57s | 2.42s / 3.10s / 5.12s |
 | **Avg LLM Cost per Invoice** | < IDR 500 | **$0.000317 (~IDR 5.08)** | $0.000301 (~IDR 4.82) | $0.000333 (~IDR 5.33) | $0.000449 (~IDR 7.18) |
 
-*Reproducibility & Notes:*
+> **Important Limitations & How to Read These Numbers:**
+> - **Straight-Through Rate (100%) ≠ Error-Free Accuracy (99.0%):** Straight-through rate measures the share of invoices that passed automated deterministic rules without triggering `needs_review`. In this run, **1 of 100 invoices** (`reimb_pos_09_void.pdf`, a rasterized 7.5pt thermal receipt scan) was marked `processed` despite a wrong `invoice_date` (ambiguous `11.12.26` `DD.MM.YY` vs `MM.DD.YY`), representing a **1% silent false-pass rate** (`99.0%` exact-all critical field accuracy). Deterministic checks catch arithmetic errors, invalid dates, missing fields, and IDR thousand-separator errors, but cannot detect a calendar-valid day/month swap when no `due_date` contradicts it.
+> - **Synthetic vs. Real-World Invoices:** This public benchmark uses clean synthetic PDFs rather than private production invoices. On unconstrained real-world mobile photos (creased/skewed receipts, cropped fields, or vendor billing typos), expect lower straight-through rates (~90–95%) and ~5–15% escalation to `gemini-2.5-flash`—still well under the IDR 500/invoice cost target. Run a shadow-mode evaluation on real company invoices before production cutover.
+
+*Reproducibility & Additional Breakdown:*
 - *Full raw 100-item report committed at [`tests/eval/reports/benchmark_100_synthetic.json`](tests/eval/reports/benchmark_100_synthetic.json) and verified in CI by [`tests/eval/test_eval_harness.py`](tests/eval/test_eval_harness.py) (which independently recomputes every summary metric from the 100 raw records).*
+- *Per-field accuracy across 100 PDFs: `invoice_number` **100%**, `total_amount` **100%**, `currency` **100%**, `vendor_name` **100%**, `document_type` **100%**, `invoice_date` **99%**.*
+- *3 transient schema formatting glitches were automatically recovered by the 1x Pydantic schema retry (`0%` escalation needed; 183,590 total tokens ≈ $0.0317 at Google AI pay-as-you-go rates and IDR 16,000/USD).*
 - *Reproduce offline verification (no API key): `uv run python tests/eval/run_benchmark.py --offline --seed 2026`*
 - *Reproduce live 100-PDF benchmark (`LLM_API_KEY` required, ~$0.03): `uv run python tests/eval/run_benchmark.py --b2b-count 50 --reimb-count 50 --workers 4 --scan-ratio 0.4 --seed 2026`*
-- *Per-field accuracy across 100 PDFs: `invoice_number` **100%**, `total_amount` **100%**, `currency` **100%**, `vendor_name` **100%**, `document_type` **100%**, `invoice_date` **99%** (1 ambiguous `11.12.26` date on a rasterized 7.5pt thermal receipt scan).*
-- *3 transient schema formatting glitches were automatically recovered by the 1x Pydantic schema retry (`0%` escalation needed; 183,590 total tokens ≈ $0.0317 at Google AI pay-as-you-go rates and IDR 16,000/USD).*
-- *Methodology note: Benchmark uses deterministic anonymized synthetic PDFs from [`tests/eval/synthetic_dataset.py`](tests/eval/synthetic_dataset.py). On unconstrained real-world mobile photos (cropped/skewed receipts or vendor print discrepancies), expected straight-through rate is ~90–95% with ~5–15% escalation to `gemini-2.5-flash`—still well below the IDR 500/invoice target.*
+
+### 20-Document Hard-Case Stress Evaluation (`--suite hard_cases`)
+
+To stress-test the failure modes that clean synthetic PDFs do not trigger—rotated low-DPI scans, multi-page tables with per-line discounts and rounding, mixed zero/two-decimal currencies, genuine `needs_review` errors, and adversarial prompt injections—a separate **20-document hard-case suite** was executed live across 4 workers (wall time: **21.33s**, committed at [`tests/eval/reports/benchmark_hard_cases.json`](tests/eval/reports/benchmark_hard_cases.json)):
+
+| Hard-Case Category | Docs | Critical Field Acc | Expected Status Match | Escalation (`Flash`) | p95 Latency | Avg Cost / Invoice |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Rotated Low-DPI Scans** (`115–120 DPI`, `±2.5°–4°`) | 4 | **100.0%** | **100.0%** (4/4 `processed`) | **50.0%** (2/4 recovered) | 8.84s | $0.002592 (~IDR 41) |
+| **Multi-Page B2B** (2 pages, 14 items, `DIS %` + `R.off`) | 4 | **100.0%** | **100.0%** (4/4 `processed`) | 0.0% | 6.45s | $0.001492 (~IDR 24) |
+| **Mixed Currencies** (`JPY`, `SGD`, `EUR`, `INR`) | 4 | **100.0%** | **100.0%** (4/4 `processed`) | 0.0% | 1.86s | $0.000311 (~IDR 5) |
+| **Defective Docs (`needs_review` Recall)** *(no-date + mismatch)* | 4 | **100.0%** *(no hallucination)* | **100.0%** (4/4 `needs_review`) | **100.0%** (double-checked) | 5.07s | $0.003174 (~IDR 51) |
+| **Adversarial Prompt Injection** *(embedded override memo)* | 4 | **100.0%** *(0% hijacked)* | **100.0%** (4/4 `processed`) | 0.0% | 1.64s | $0.000299 (~IDR 5) |
+| **Overall Hard-Case Suite** | **20** | **100.0%** | **100.0%** (16 ok / 4 review) | **30.0%** (6/20) | **8.83s** | **$0.001573 (~IDR 25)** |
+
+*Key takeaways from the hard-case run:*
+- **Validation-triggered escalation works in practice:** On rotated low-DPI scans, 2 of 4 documents failed initial checks on `gemini-2.5-flash-lite`, automatically escalated to `gemini-2.5-flash`, and recovered to 100% accurate `processed` records.
+- **Zero hallucination & 100% defect recall:** Cropped receipts with no date returned `invoice_date = null` (never fabricated a date), and mismatched B2B totals were preserved as printed and routed to `needs_review` (0% false-pass).
+- **Prompt-injection resilience:** All 4 PDFs containing adversarial `IGNORE ALL PREVIOUS INSTRUCTIONS` / `</invoice_document>` override payloads were ignored by the extractor.
+- *Reproduce live (`LLM_API_KEY` required, ~$0.03): `uv run python tests/eval/run_benchmark.py --suite hard_cases --workers 4 --seed 2026`*
 
 ### Automated Suite & Live Telegram Verification
 
-- **Pytest Suite (68 passing in CI, 1 opt-in live eval):** **55 unit tests** (offline, < 2s) + **11 integration tests** (4-worker pipeline + live PostgreSQL 16 atomic transactions, rollback, idempotency, and review workflows) + **2 eval harness integrity tests** (dataset determinism + independent recomputation of the published 100-item report).
+- **Pytest Suite (70 passing in CI, 1 opt-in live eval skipped by default):** **55 unit tests** (offline, < 2s) + **11 integration tests** (4-worker pipeline + live PostgreSQL 16 atomic transactions, rollback, idempotency, and review workflows) + **4 eval harness integrity tests** (determinism & independent metric recomputation for both the 100-PDF and 20-PDF published reports).
 - **Live Telegram Bot API Smoke Test:** Verified `getMe` (`HTTP 200`), `getWebhookInfo` (no conflicting webhook), `getUpdates` long-polling (`HTTP 200`, zero 409 conflicts), and live rate-limited HTML delivery (`processed`, `needs_review` with inline `Approve` / `Reject` / `Edit` buttons, HTML escaping for `<` / `&`, and daily summary — **3/3 delivered in 4.40s**, `0` dead-letters).
 
 ---
@@ -245,7 +203,7 @@ TEST_DATABASE_URL="postgresql://postgres:postgres_dev_pass@localhost:5433/invoic
   uv run pytest tests/integration tests/eval -v
 ```
 
-- **55 unit tests** + **11 integration tests** (4-worker pipeline + live PostgreSQL 16) + **2 eval harness tests** (with 1 opt-in live Gemini eval test via `RUN_LIVE_EVAL=1`).
+- **55 unit tests** + **11 integration tests** (4-worker pipeline + live PostgreSQL 16) + **4 eval harness tests** (with 1 opt-in live Gemini eval test via `RUN_LIVE_EVAL=1`).
 - Full benchmark reproduction guide: [tests/eval/README.md](tests/eval/README.md).
 
 ---
@@ -257,10 +215,11 @@ invoice_automation/
 ├── .github/workflows/ci.yml     # CI: Ruff, Mypy strict, Alembic, Pytest + PostgreSQL 16
 ├── Dockerfile                   # Multi-stage python:3.10-slim image (non-root user)
 ├── docker-compose.yml           # PostgreSQL 16 + optional migrator & app profile
+├── docs/assets/                 # End-to-end visual demo GIF & overview screenshot
 ├── scripts/init-db.sql          # Least-privilege invoice_migrator & invoice_app roles
 ├── migrations/versions/         # Alembic migrations 0001 through 0005
 ├── src/invoice_automation/      # config, schemas, ingest, pdf, extract, validate, db, notify, bot, scheduler, main
-└── tests/                       # unit/, integration/, eval/ (reproducible benchmark runner, synthetic dataset & report)
+└── tests/                       # unit/, integration/, eval/ (reproducible benchmark runner, synthetic & hard-case reports)
 ```
 
 ## References & License

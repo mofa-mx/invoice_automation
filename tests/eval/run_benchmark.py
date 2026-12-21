@@ -41,6 +41,7 @@ if str(EVAL_DIR) not in sys.path:
 
 from synthetic_dataset import (  # noqa: E402
     EvalInvoiceSpec,
+    prepare_hard_cases_dataset,
     prepare_synthetic_benchmark_dataset,
 )
 
@@ -76,6 +77,9 @@ class EvalItemResult:
     all_critical_match: bool
     reasons: list[str]
     error: str | None = None
+    hard_case_category: str = "standard"
+    expected_status: str = "processed"
+    status_matches_expected: bool = True
 
 
 def _norm_str(value: str | None) -> str:
@@ -124,6 +128,7 @@ def summarize_results(items: list[EvalItemResult]) -> dict[str, Any]:
     crit_all = sum(1 for r in items if r.all_critical_match)
     vendor_ok = sum(1 for r in items if r.match_vendor_name)
     dtype_ok = sum(1 for r in items if r.match_document_type)
+    expected_status_ok = sum(1 for r in items if r.status_matches_expected)
 
     total_cost_usd = sum(r.cost_usd for r in items)
     total_cost_idr = sum(r.cost_idr for r in items)
@@ -133,6 +138,7 @@ def summarize_results(items: list[EvalItemResult]) -> dict[str, Any]:
         "count": n,
         "straight_through_processed": processed,
         "straight_through_rate_pct": pct(processed),
+        "expected_status_accuracy_pct": pct(expected_status_ok),
         "needs_review": needs_review,
         "failed": failed,
         "escalated": escalated,
@@ -326,7 +332,92 @@ async def _evaluate_single_live(
             match_document_type=m_doc_type,
             all_critical_match=all_crit,
             reasons=list(val.reasons),
+            hard_case_category=spec.hard_case_category,
+            expected_status=spec.expected_status,
+            status_matches_expected=(val.status.value == spec.expected_status),
         )
+
+
+async def run_hard_cases_benchmark(
+    *,
+    workers: int = 4,
+    seed: int = 2026,
+    output_report: Path | None = None,
+    usd_to_idr: Decimal = DEFAULT_USD_TO_IDR,
+) -> dict[str, Any]:
+    """Run live Gemini benchmark across the 20 adversarial/stress hard-case documents."""
+    settings = Settings()
+    extractor = InvoiceExtractor(settings)
+
+    with tempfile.TemporaryDirectory(prefix="inv_eval_hard_") as tmp:
+        dataset = prepare_hard_cases_dataset(Path(tmp), seed=seed)
+        total = len(dataset)
+        sem = asyncio.Semaphore(workers)
+        completed = 0
+        wall_started = time.monotonic()
+
+        async def tracked(
+            pdf_path: Path,
+            spec: EvalInvoiceSpec,
+            as_scan: bool,
+        ) -> EvalItemResult:
+            nonlocal completed
+            res = await _evaluate_single_live(
+                pdf_path,
+                spec,
+                as_scan,
+                settings=settings,
+                extractor=extractor,
+                sem=sem,
+                usd_to_idr=usd_to_idr,
+            )
+            completed += 1
+            if completed % 5 == 0 or completed == total:
+                elapsed = time.monotonic() - wall_started
+                print(f"Hard-cases progress: {completed}/{total} ({elapsed:.1f}s)", flush=True)
+            return res
+
+        tasks = [asyncio.create_task(tracked(p, s, scan)) for p, s, scan in dataset]
+        results = list(await asyncio.gather(*tasks))
+        wall_seconds = round(time.monotonic() - wall_started, 2)
+
+    by_category: dict[str, Any] = {}
+    for cat in sorted({r.hard_case_category for r in results}):
+        by_category[cat] = summarize_results([r for r in results if r.hard_case_category == cat])
+
+    report: dict[str, Any] = {
+        "reproducibility": {
+            "suite": "hard_cases",
+            "runner": "tests/eval/run_benchmark.py",
+            "dataset_generator": "tests/eval/synthetic_dataset.py",
+            "command": (
+                f"uv run python tests/eval/run_benchmark.py --suite hard_cases "
+                f"--workers {workers} --seed {seed}"
+            ),
+            "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "seed": seed,
+            "total_documents": len(results),
+        },
+        "config": {
+            "primary_model": settings.llm_model,
+            "escalation_model": settings.llm_escalation_model,
+            "workers": workers,
+            "usd_to_idr": float(usd_to_idr),
+            "wall_time_seconds": wall_seconds,
+        },
+        "overall": summarize_results(results),
+        "by_category": by_category,
+        "items": [asdict(r) for r in results],
+    }
+
+    if output_report is not None:
+        output_report.parent.mkdir(parents=True, exist_ok=True)
+        output_report.write_text(
+            json.dumps(report, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+
+    return report
 
 
 async def run_live_benchmark(
@@ -437,6 +528,14 @@ async def run_live_benchmark(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Reproducible invoice_automation benchmark.")
+    parser.add_argument(
+        "--suite",
+        choices=("standard", "hard_cases"),
+        default="standard",
+        help=(
+            "Benchmark suite: standard (50 B2B + 50 Reimbursement) or hard_cases (20 stress PDFs)."
+        ),
+    )
     parser.add_argument("--b2b-count", type=int, default=50)
     parser.add_argument("--reimb-count", type=int, default=50)
     parser.add_argument("--workers", type=int, default=4)
@@ -456,6 +555,19 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.offline:
+        if args.suite == "hard_cases":
+            with tempfile.TemporaryDirectory(prefix="inv_eval_hard_offline_") as tmp:
+                dataset = prepare_hard_cases_dataset(Path(tmp), seed=args.seed)
+                for pdf_path, spec, as_scan in dataset:
+                    content = asyncio.run(extract_pdf_content(pdf_path, render_dpi=72))
+                    if as_scan:
+                        assert content.mode == "images"
+                    else:
+                        assert content.mode == "text"
+                    outcome = validate_invoice_data(spec.to_ground_truth_dict())
+                    assert outcome.status.value == spec.expected_status
+            print(json.dumps({"suite": "hard_cases", "total_pdfs": len(dataset), "status": "ok"}))
+            return 0
         summary = asyncio.run(
             run_offline_verification(
                 b2b_count=args.b2b_count,
@@ -465,6 +577,28 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         print(json.dumps(summary, indent=2))
+        return 0
+
+    if args.suite == "hard_cases":
+        report = asyncio.run(
+            run_hard_cases_benchmark(
+                workers=args.workers,
+                seed=args.seed,
+                output_report=args.output_report,
+            )
+        )
+        print(
+            json.dumps(
+                {
+                    "reproducibility": report["reproducibility"],
+                    "config": report["config"],
+                    "overall": report["overall"],
+                    "by_category": report["by_category"],
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
         return 0
 
     report = asyncio.run(

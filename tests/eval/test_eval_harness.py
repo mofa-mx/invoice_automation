@@ -21,9 +21,13 @@ from run_benchmark import (  # noqa: E402
     run_offline_verification,
     summarize_results,
 )
-from synthetic_dataset import prepare_synthetic_benchmark_dataset  # noqa: E402
+from synthetic_dataset import (  # noqa: E402
+    prepare_hard_cases_dataset,
+    prepare_synthetic_benchmark_dataset,
+)
 
 PUBLISHED_REPORT = EVAL_DIR / "reports" / "benchmark_100_synthetic.json"
+PUBLISHED_HARD_CASES_REPORT = EVAL_DIR / "reports" / "benchmark_hard_cases.json"
 
 
 async def test_eval_synthetic_dataset_is_deterministic_and_offline_valid(tmp_path: Path) -> None:
@@ -52,6 +56,27 @@ async def test_eval_synthetic_dataset_is_deterministic_and_offline_valid(tmp_pat
     assert offline["scanned_image_pdfs"] >= 1
 
 
+async def test_hard_cases_dataset_is_deterministic_and_covers_all_categories(
+    tmp_path: Path,
+) -> None:
+    """Verify all 20 hard-case PDFs reproduce identically and cover all 5 stress categories."""
+    batch_a = prepare_hard_cases_dataset(tmp_path / "hc_a", seed=2026)
+    batch_b = prepare_hard_cases_dataset(tmp_path / "hc_b", seed=2026)
+
+    assert len(batch_a) == 20
+    categories = {spec.hard_case_category for _, spec, _ in batch_a}
+    assert categories == {
+        "noisy_rotated_scan",
+        "multipage_b2b_dis_roff",
+        "mixed_currency",
+        "needs_review_expected",
+        "prompt_injection",
+    }
+    for (_, spec_a, scan_a), (_, spec_b, scan_b) in zip(batch_a, batch_b, strict=True):
+        assert spec_a == spec_b
+        assert scan_a == scan_b
+
+
 def test_published_benchmark_report_matches_raw_item_metrics() -> None:
     """Independently recompute summary metrics from the 100 committed raw item records."""
     assert PUBLISHED_REPORT.exists(), "Published benchmark report JSON is missing"
@@ -73,6 +98,26 @@ def test_published_benchmark_report_matches_raw_item_metrics() -> None:
     assert report["b2b"] == recomputed_b2b
     assert report["reimbursement"] == recomputed_reimb
     assert report["reimbursement_scanned_subset"] == recomputed_scan
+
+
+def test_published_hard_cases_report_matches_raw_item_metrics() -> None:
+    """Independently recompute overall & per-category metrics from the 20 hard-case records."""
+    assert PUBLISHED_HARD_CASES_REPORT.exists(), "Published hard-cases report JSON is missing"
+    report = json.loads(PUBLISHED_HARD_CASES_REPORT.read_text(encoding="utf-8"))
+
+    assert report["reproducibility"]["suite"] == "hard_cases"
+    assert report["reproducibility"]["seed"] == 2026
+    assert report["reproducibility"]["total_documents"] == 20
+
+    raw_items = [EvalItemResult(**entry) for entry in report["items"]]
+    assert len(raw_items) == 20
+    assert report["overall"] == summarize_results(raw_items)
+
+    categories = sorted({item.hard_case_category for item in raw_items})
+    assert list(report["by_category"].keys()) == categories
+    for category in categories:
+        cat_items = [item for item in raw_items if item.hard_case_category == category]
+        assert report["by_category"][category] == summarize_results(cat_items)
 
 
 @pytest.mark.skipif(

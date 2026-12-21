@@ -56,8 +56,10 @@ jobs:
       - name: Verify Alembic offline migration SQL
         run: uv run alembic upgrade head --sql > /dev/null
 
-      - name: Verify offline 100-PDF synthetic benchmark harness
-        run: uv run python tests/eval/run_benchmark.py --offline --b2b-count 50 --reimb-count 50 --scan-ratio 0.4 --seed 2026
+      - name: Verify offline 100-PDF synthetic & 20-PDF hard-case benchmark harness
+        run: |
+          uv run python tests/eval/run_benchmark.py --offline --b2b-count 50 --reimb-count 50 --scan-ratio 0.4 --seed 2026
+          uv run python tests/eval/run_benchmark.py --suite hard_cases --offline --seed 2026
 
       - name: Run unit, live PostgreSQL integration & eval harness tests
         env:
