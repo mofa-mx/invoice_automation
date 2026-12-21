@@ -1,0 +1,37 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Python & virtual environments
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Tool & coverage caches
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Local runtime data & private sample receipts/PDFs
+inbox/
+archive/
+failed/
+tests/eval/fixtures/*.pdf
+tests/eval/fixtures/*.jpg
+tests/eval/fixtures/*.jpeg
+tests/eval/fixtures/*.png
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.log
+AGENTS.md
+PRD_invoice_automation
