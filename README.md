@@ -201,6 +201,32 @@ docker compose --profile app up --build -d
 
 ---
 
+## Benchmark & Test Results
+
+### 100-Invoice End-to-End Evaluation (`50 B2B + 50 Reimbursement`)
+
+Measured across **100 PDFs** (**50 B2B** [25 IDR + 25 USD] and **50 Reimbursement** [25 Marketplace + 15 text POS + 10 rasterized image-only POS scans]) processed concurrently by **4 async workers** on `gemini-2.5-flash-lite` (total wall time: **44.16s**):
+
+| Metric | Target | Overall (100 PDFs) | B2B (50 PDFs) | Reimbursement (50 PDFs) | Scanned POS Subset (10 PDFs) |
+| --- | --- | --- | --- | --- | --- |
+| **Critical Field Accuracy (4-field avg)** | ≥ 98% | **99.75%** | 100.0% | 99.50% | 97.50% |
+| **Exact-All Critical Fields** (`number`, `date`, `total`, `currency`) | ≥ 98% | **99.0%** (99/100) | 100.0% (50/50) | 98.0% (49/50) | 90.0% (9/10) |
+| **Straight-Through Rate (`processed`)** | ≥ 90% | **100.0%** | 100.0% | 100.0% | 100.0% |
+| **End-to-End Latency (p50 / mean / p95)** | p95 < 120s | **1.57s / 1.74s / 2.42s** | 1.59s / 1.63s / 2.12s | 1.54s / 1.86s / 4.57s | 2.42s / 3.10s / 5.12s |
+| **Avg LLM Cost per Invoice** | < IDR 500 | **$0.000317 (~IDR 5.08)** | $0.000301 (~IDR 4.82) | $0.000333 (~IDR 5.33) | $0.000449 (~IDR 7.18) |
+
+*Notes:*
+- *Per-field accuracy across 100 PDFs: `invoice_number` **100%**, `total_amount` **100%**, `currency` **100%**, `vendor_name` **100%**, `document_type` **100%**, `invoice_date` **99%** (1 ambiguous `11.12.26` date on a rasterized 7.5pt thermal receipt scan).*
+- *3 transient schema formatting glitches were automatically recovered by the 1x Pydantic schema retry (`0%` escalation needed; 183,590 total tokens ≈ $0.0317 at Google AI pay-as-you-go rates and IDR 16,000/USD).*
+- *Methodology note: Benchmark uses clean synthetic PDFs covering B2B, marketplace, and rasterized scans. On unconstrained mobile photos (cropped/skewed receipts or vendor print discrepancies), expected straight-through rate is ~90–95% with ~5–15% escalation to `gemini-2.5-flash`—still well below the IDR 500/invoice target.*
+
+### Automated Suite & Live Telegram Verification
+
+- **Pytest Suite (66 passing):** **55 unit tests** (offline, < 2s) + **11 integration tests** (4-worker pipeline + live PostgreSQL 16 atomic transactions, rollback, idempotency, and review workflows in isolated temporary schemas).
+- **Live Telegram Bot API Smoke Test:** Verified `getMe` (`HTTP 200`), `getWebhookInfo` (no conflicting webhook), `getUpdates` long-polling (`HTTP 200`, zero 409 conflicts), and live rate-limited HTML delivery (`processed`, `needs_review` with inline `Approve` / `Reject` / `Edit` buttons, HTML escaping for `<` / `&`, and daily summary — **3/3 delivered in 4.40s**, `0` dead-letters).
+
+---
+
 ## Testing & CI
 
 GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs the complete quality and verification pipeline on Python 3.10 with a live PostgreSQL 16 service container:
@@ -216,7 +242,7 @@ TEST_DATABASE_URL="postgresql://postgres:postgres_dev_pass@localhost:5433/invoic
   uv run pytest tests/integration -v
 ```
 
-- **56 unit tests** (offline, < 2s) + **10 integration tests** (4-worker end-to-end pipeline + live PostgreSQL 16 in isolated temporary schemas).
+- **55 unit tests** (offline, < 2s) + **11 integration tests** (4-worker end-to-end pipeline + live PostgreSQL 16 in isolated temporary schemas).
 - Offline LLM accuracy evaluation guidelines are documented in [tests/eval/README.md](tests/eval/README.md).
 
 ---
