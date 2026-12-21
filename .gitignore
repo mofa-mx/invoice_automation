@@ -24,6 +24,8 @@ htmlcov/
 inbox/
 archive/
 failed/
+sample_invoices/
+tools/
 tests/eval/fixtures/*.pdf
 tests/eval/fixtures/*.jpg
 tests/eval/fixtures/*.jpeg
@@ -36,3 +38,4 @@ Thumbs.db
 AGENTS.md
 PRD_invoice_automation
 .agents/
+tools/

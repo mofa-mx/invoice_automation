@@ -215,14 +215,17 @@ Measured across **100 PDFs** (**50 B2B** [25 IDR + 25 USD] and **50 Reimbursemen
 | **End-to-End Latency (p50 / mean / p95)** | p95 < 120s | **1.57s / 1.74s / 2.42s** | 1.59s / 1.63s / 2.12s | 1.54s / 1.86s / 4.57s | 2.42s / 3.10s / 5.12s |
 | **Avg LLM Cost per Invoice** | < IDR 500 | **$0.000317 (~IDR 5.08)** | $0.000301 (~IDR 4.82) | $0.000333 (~IDR 5.33) | $0.000449 (~IDR 7.18) |
 
-*Notes:*
+*Reproducibility & Notes:*
+- *Full raw 100-item report committed at [`tests/eval/reports/benchmark_100_synthetic.json`](tests/eval/reports/benchmark_100_synthetic.json) and verified in CI by [`tests/eval/test_eval_harness.py`](tests/eval/test_eval_harness.py) (which independently recomputes every summary metric from the 100 raw records).*
+- *Reproduce offline verification (no API key): `uv run python tests/eval/run_benchmark.py --offline --seed 2026`*
+- *Reproduce live 100-PDF benchmark (`LLM_API_KEY` required, ~$0.03): `uv run python tests/eval/run_benchmark.py --b2b-count 50 --reimb-count 50 --workers 4 --scan-ratio 0.4 --seed 2026`*
 - *Per-field accuracy across 100 PDFs: `invoice_number` **100%**, `total_amount` **100%**, `currency` **100%**, `vendor_name` **100%**, `document_type` **100%**, `invoice_date` **99%** (1 ambiguous `11.12.26` date on a rasterized 7.5pt thermal receipt scan).*
 - *3 transient schema formatting glitches were automatically recovered by the 1x Pydantic schema retry (`0%` escalation needed; 183,590 total tokens ≈ $0.0317 at Google AI pay-as-you-go rates and IDR 16,000/USD).*
-- *Methodology note: Benchmark uses clean synthetic PDFs covering B2B, marketplace, and rasterized scans. On unconstrained mobile photos (cropped/skewed receipts or vendor print discrepancies), expected straight-through rate is ~90–95% with ~5–15% escalation to `gemini-2.5-flash`—still well below the IDR 500/invoice target.*
+- *Methodology note: Benchmark uses deterministic anonymized synthetic PDFs from [`tests/eval/synthetic_dataset.py`](tests/eval/synthetic_dataset.py). On unconstrained real-world mobile photos (cropped/skewed receipts or vendor print discrepancies), expected straight-through rate is ~90–95% with ~5–15% escalation to `gemini-2.5-flash`—still well below the IDR 500/invoice target.*
 
 ### Automated Suite & Live Telegram Verification
 
-- **Pytest Suite (66 passing):** **55 unit tests** (offline, < 2s) + **11 integration tests** (4-worker pipeline + live PostgreSQL 16 atomic transactions, rollback, idempotency, and review workflows in isolated temporary schemas).
+- **Pytest Suite (68 passing in CI, 1 opt-in live eval):** **55 unit tests** (offline, < 2s) + **11 integration tests** (4-worker pipeline + live PostgreSQL 16 atomic transactions, rollback, idempotency, and review workflows) + **2 eval harness integrity tests** (dataset determinism + independent recomputation of the published 100-item report).
 - **Live Telegram Bot API Smoke Test:** Verified `getMe` (`HTTP 200`), `getWebhookInfo` (no conflicting webhook), `getUpdates` long-polling (`HTTP 200`, zero 409 conflicts), and live rate-limited HTML delivery (`processed`, `needs_review` with inline `Approve` / `Reject` / `Edit` buttons, HTML escaping for `<` / `&`, and daily summary — **3/3 delivered in 4.40s**, `0` dead-letters).
 
 ---
@@ -237,13 +240,13 @@ uv run mypy src
 uv run alembic upgrade head --sql > /dev/null
 uv run pytest tests/unit -v
 
-# Live PostgreSQL 16 integration tests (atomic rollback, idempotency, review & daily summary)
+# Live PostgreSQL 16 integration & eval harness tests
 TEST_DATABASE_URL="postgresql://postgres:postgres_dev_pass@localhost:5433/invoice_automation?sslmode=prefer" \
-  uv run pytest tests/integration -v
+  uv run pytest tests/integration tests/eval -v
 ```
 
-- **55 unit tests** (offline, < 2s) + **11 integration tests** (4-worker end-to-end pipeline + live PostgreSQL 16 in isolated temporary schemas).
-- Offline LLM accuracy evaluation guidelines are documented in [tests/eval/README.md](tests/eval/README.md).
+- **55 unit tests** + **11 integration tests** (4-worker pipeline + live PostgreSQL 16) + **2 eval harness tests** (with 1 opt-in live Gemini eval test via `RUN_LIVE_EVAL=1`).
+- Full benchmark reproduction guide: [tests/eval/README.md](tests/eval/README.md).
 
 ---
 
@@ -257,7 +260,7 @@ invoice_automation/
 ├── scripts/init-db.sql          # Least-privilege invoice_migrator & invoice_app roles
 ├── migrations/versions/         # Alembic migrations 0001 through 0005
 ├── src/invoice_automation/      # config, schemas, ingest, pdf, extract, validate, db, notify, bot, scheduler, main
-└── tests/                       # unit/, integration/, eval/
+└── tests/                       # unit/, integration/, eval/ (reproducible benchmark runner, synthetic dataset & report)
 ```
 
 ## References & License
