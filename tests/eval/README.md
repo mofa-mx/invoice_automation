@@ -34,5 +34,7 @@ Or run a quick 4-PDF live smoke evaluation via pytest:
 RUN_LIVE_EVAL=1 uv run pytest tests/eval -v -s
 ```
 
-## Private Real-World Fixtures
-If you also evaluate against private company invoices locally, place them in `tests/eval/fixtures/` (automatically ignored by `.gitignore` so sensitive financial documents are never pushed to GitHub).
+## Private Real-World Fixtures & Limitations
+- **Synthetic vs. Real Data:** The committed benchmark (`reports/benchmark_100_synthetic.json`) uses anonymized synthetic PDFs rather than private company invoices, so it establishes a reproducible baseline rather than a guarantee on noisy real-world mobile scans.
+- **Straight-Through Rate ≠ Error-Free Accuracy:** In the 100-PDF synthetic run, 1 scanned receipt (`reimb_pos_09_void.pdf`) passed deterministic validation as `processed` despite a misread ambiguous `DD.MM.YY` date (`11.12.26`), yielding **100% straight-through rate** vs **99.0% exact-all critical accuracy** (`1%` silent false-pass).
+- If you evaluate against private company invoices locally, place them in `tests/eval/fixtures/` (automatically ignored by `.gitignore` so sensitive financial documents are never pushed to GitHub).

@@ -56,7 +56,10 @@ jobs:
       - name: Verify Alembic offline migration SQL
         run: uv run alembic upgrade head --sql > /dev/null
 
-      - name: Run unit & live PostgreSQL integration tests
+      - name: Verify offline 100-PDF synthetic benchmark harness
+        run: uv run python tests/eval/run_benchmark.py --offline --b2b-count 50 --reimb-count 50 --scan-ratio 0.4 --seed 2026
+
+      - name: Run unit, live PostgreSQL integration & eval harness tests
         env:
           TEST_DATABASE_URL: postgresql://postgres:postgres_ci_password@localhost:5432/invoice_automation?sslmode=disable
-        run: uv run pytest tests/unit tests/integration -v
+        run: uv run pytest tests/unit tests/integration tests/eval -v
