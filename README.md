@@ -221,9 +221,3 @@ invoice_automation/
 ├── src/invoice_automation/      # config, schemas, ingest, pdf, extract, validate, db, notify, bot, scheduler, main
 └── tests/                       # unit/, integration/, eval/ (reproducible benchmark runner, synthetic & hard-case reports)
 ```
-
-## References & License
-
-- Product Requirements Document (ID): [PRD_invoice_automation.md](PRD_invoice_automation.md)
-- Technical Guidelines & Guardrails (ID): [AGENTS.md](AGENTS.md)
-- License: [MIT License](LICENSE)

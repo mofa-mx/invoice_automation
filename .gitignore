@@ -36,6 +36,6 @@ tests/eval/fixtures/*.png
 Thumbs.db
 *.log
 AGENTS.md
-PRD_invoice_automation
+PRD_invoice_automation.md
 .agents/
 tools/
